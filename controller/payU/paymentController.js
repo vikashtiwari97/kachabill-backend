@@ -35,8 +35,8 @@ exports.initiatePayment = async (req, res) => {
         const phone = company.phone;
 
         // Mobile SDKs ko SURL/FURL chahiye hote hain (Dummy URLs for mobile)
-        const surl = 'https://your-server.com/api/payment/dummy-success'; 
-        const furl = 'https://your-server.com/api/payment/dummy-failure';
+        const surl = 'https://kachabill.vvrmtechnologies.com/api/payment/dummy-success'; 
+        const furl = 'https://kachabill.vvrmtechnologies.com/api/payment/dummy-failure';
 
         // Hash Generation Formula (PayU Standard)
         // format: key|txnid|amount|productinfo|firstname|email|||||||||||salt
