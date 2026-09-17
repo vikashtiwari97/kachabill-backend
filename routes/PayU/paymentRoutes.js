@@ -1,0 +1,14 @@
+const express = require('express');
+const router = express.Router();
+
+// Middlewares aur Controller import karo
+const { protect } = require('../../middlewares/auth'); 
+const { initiatePayment, verifyPayment } = require('../../controller/payU/paymentController');
+
+// 1. Payment Generate karne ke liye (App hit karegi sabse pehle)
+router.post('/create', protect, initiatePayment);
+
+// 2. Payment Verify karne ke liye (App SDK se success aane ke baad hit karegi)
+router.post('/verify', protect, verifyPayment);
+
+module.exports = router;
