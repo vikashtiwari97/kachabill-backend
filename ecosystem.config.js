@@ -1,6 +1,6 @@
 module.exports = {
   apps : [{
-    name: "walkinhotels-api",
+    name: "kachabill-api",
     script: "./server.js",
     instances: "max", 
     exec_mode: "cluster",

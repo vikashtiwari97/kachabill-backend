@@ -1,6 +1,7 @@
 const Bill = require('../../models/bill/Bill');
 const Customer = require('../../models/customer/Customer');
 const Item = require('../../models/items/Item');
+const Transaction = require('../../models/transaction/Transaction'); // Yahan Transaction model import kiya hai
 const PDFDocument = require('pdfkit');
 const fs = require('fs');
 
@@ -95,6 +96,33 @@ exports.createBill = async (req, res) => {
                 await customer.save();
             }
         }
+
+        // ==========================================
+        // 4. Create Ledger Transactions (NEWLY ADDED)
+        // ==========================================
+        
+        // A. Pura bill amount Debit (Udhaar) me dalenge
+        await Transaction.create({
+            company: req.user.id,
+            customer: customerId,
+            txnType: 'DEBIT',
+            amount: grandTotal,
+            description: `Invoice #${invoiceNumber}`,
+            referenceId: bill._id
+        });
+
+        // B. Agar customer ne turant kuch payment di hai, to use Credit me dalenge
+        if (paid > 0) {
+            await Transaction.create({
+                company: req.user.id,
+                customer: customerId,
+                txnType: 'CREDIT',
+                amount: paid,
+                description: `Payment Received via ${paymentMode}`,
+                referenceId: bill._id
+            });
+        }
+        // ==========================================
 
         res.status(201).json({
             success: true,

@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 
 // Middlewares aur Controller import karo
-const { protect } = require('../../middlewares/auth'); 
+const { protect } = require('../../middlewares/authMiddleware'); 
 const { initiatePayment, verifyPayment } = require('../../controller/payU/paymentController');
 
 // 1. Payment Generate karne ke liye (App hit karegi sabse pehle)
