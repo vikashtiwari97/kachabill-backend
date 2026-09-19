@@ -1,9 +1,10 @@
 const Bill = require('../../models/bill/Bill');
 const Customer = require('../../models/customer/Customer');
 const Item = require('../../models/items/Item');
-const Transaction = require('../../models/transaction/Transaction'); // Yahan Transaction model import kiya hai
+const Transaction = require('../../models/transaction/Transaction');
 const PDFDocument = require('pdfkit');
 const fs = require('fs');
+const mongoose = require('mongoose');
 
 // @desc    Create a new bill & update customer balance
 // @route   POST /api/bills/create
@@ -134,7 +135,34 @@ exports.createBill = async (req, res) => {
     }
 };
 
-// @desc    Download Bill PDF
+const getLogoBufferFromGridFS = (filename) => {
+    return new Promise((resolve, reject) => {
+        try {
+            if (!filename || filename === 'default-logo.png') {
+                return resolve(null);
+            }
+            const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, {
+                bucketName: 'uploads' 
+            });
+            const downloadStream = bucket.openDownloadStreamByName(filename);
+            const chunks = [];
+            
+            downloadStream.on('data', (chunk) => chunks.push(chunk));
+            
+            downloadStream.on('error', (err) => {
+                console.log('Logo fetch error (File not found):', err.message);
+                resolve(null); 
+            });
+            
+            downloadStream.on('end', () => resolve(Buffer.concat(chunks)));
+        } catch (error) {
+            console.log('GridFS Connection Error:', error);
+            resolve(null);
+        }
+    });
+};
+
+// @desc    Download Bill PDF (Premium HostBet Style Design with GridFS Logo)
 // @route   GET /api/bills/:id/pdf
 // @access  Protected
 exports.downloadBillPDF = async (req, res) => {
@@ -145,17 +173,15 @@ exports.downloadBillPDF = async (req, res) => {
 
         if (!bill) return res.status(404).json({ success: false, message: 'Bill not found' });
 
-        const doc = new PDFDocument({ margin: 50 });
+        const doc = new PDFDocument({ size: 'A4', margin: 50 });
         
-        // 🚨 NAYA LOGIC: PDF ko direct response me bhejane ke bajaye Memory me save karenge
         let buffers = [];
         doc.on('data', buffers.push.bind(buffers));
         
         doc.on('end', () => {
             let pdfData = Buffer.concat(buffers);
-            let base64String = pdfData.toString('base64'); // Backend me hi Base64 bana liya
+            let base64String = pdfData.toString('base64');
 
-            // JSON format me bhejenge
             return res.status(200).json({
                 success: true,
                 message: 'PDF generated successfully',
@@ -163,79 +189,201 @@ exports.downloadBillPDF = async (req, res) => {
             });
         });
 
-        // --- PDF Layout Design (Aapka Same UI Code) ---
-        // Header
-        doc.fontSize(20).text(bill.company.companyName, { align: 'left' });
-        doc.fontSize(10).text(bill.company.address || 'Company Address', { align: 'left' });
-        
-        if(bill.status === 'Paid') {
-            doc.fillColor('green').fontSize(25).text('PAID', 400, 50, { align: 'right', angle: -20 });
-            doc.fillColor('black'); // reset
+        // ==========================================
+        // 🎨 1. TOP RIGHT RIBBON (PAID)
+        // ==========================================
+        if (bill.status === 'Paid') {
+            doc.save();
+            doc.fillColor('#8bc34a').polygon([450, 0], [595, 0], [595, 145]).fill();
+            doc.translate(522, 72).rotate(45).fillColor('white').font('Helvetica-Bold').fontSize(22).text('PAID', -30, -10);
+            doc.restore();
         }
 
-        doc.moveDown(3);
+        // ==========================================
+        // 🏢 2. HEADER: LOGO & COMPANY DETAILS
+        // ==========================================
         
-        // Invoice Info
-        doc.fontSize(16).text(`Invoice #${bill.invoiceNumber}`);
-        doc.fontSize(10).text(`Invoice Date: ${new Date(bill.createdAt).toDateString()}`);
-        if(bill.dueDate) doc.text(`Due Date: ${new Date(bill.dueDate).toDateString()}`);
+        let logoBuffer = null;
+        if (bill.company.logo) {
+            logoBuffer = await getLogoBufferFromGridFS(bill.company.logo);
+        }
+
+        if (logoBuffer) {
+            try {
+                // Agar Logo mil gaya to image render karo
+                doc.image(logoBuffer, 50, 40, { width: 70 }); 
+            } catch (e) {
+                doc.fillColor('#1a73e8').font('Helvetica-Bold').fontSize(26).text(bill.company.companyName.toUpperCase(), 50, 50);
+            }
+        } else {
+            // Agar file nahi mili ya default hai to text dikhao
+            doc.fillColor('#1a73e8').font('Helvetica-Bold').fontSize(26).text(bill.company.companyName.toUpperCase(), 50, 50);
+        }
+
+        // Company Address (Right Aligned)
+        doc.fillColor('black').font('Helvetica-Bold').fontSize(12);
+        doc.text(bill.company.companyName, 250, 45, { align: 'right' });
         
-        doc.moveDown();
+        doc.font('Helvetica').fontSize(9);
+        const address = bill.company.address;
+        if(address) {
+            if(address.line1) doc.text(address.line1, { align: 'right' });
+            if(address.line2) doc.text(address.line2, { align: 'right' });
+            if(address.city || address.state) doc.text(`${address.city}, ${address.state} ${address.pincode}`, { align: 'right' });
+            doc.text(address.country || 'India', { align: 'right' });
+        }
+
+        if(bill.company.phone) {
+            doc.text(`Phone: ${bill.company.phone}`, { align: 'right' });
+        }
+        if(bill.company.email) {
+            doc.text(`Email: ${bill.company.email}`, { align: 'right' });
+        }
+        if(bill.company.gstNumber) {
+            doc.text(`GSTIN: ${bill.company.gstNumber}`, { align: 'right' });
+        }
+
+        // ==========================================
+        // 📄 3. INVOICE INFO BLOCK
+        // ==========================================
+        doc.y = 130; 
+        const bannerY = doc.y;
         
-        // Customer Info
-        doc.fontSize(12).text('Invoiced To:');
-        doc.fontSize(10).text(bill.customer.customerName);
+        // Draw Grey Box
+        doc.rect(50, bannerY, 495, 65).fill('#f2f5f8');
+        
+        // Write text over the box
+        doc.fillColor('#000000').font('Helvetica-Bold').fontSize(16).text(`Invoice #${bill.invoiceNumber}`, 60, bannerY + 10);
+        
+        const invoiceDateStr = new Date(bill.createdAt).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        const dueDateStr = bill.dueDate ? new Date(bill.dueDate).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : 'N/A';
+        
+        doc.font('Helvetica').fontSize(9);
+        doc.text(`Invoice Date: ${invoiceDateStr}`, 60, bannerY + 35);
+        doc.text(`Due Date: ${dueDateStr}`, 60, bannerY + 50);
+
+        // ==========================================
+        // 👤 4. INVOICED TO (CUSTOMER DETAILS)
+        // ==========================================
+        doc.y = bannerY + 95;
+        doc.font('Helvetica-Bold').fontSize(11).text('Invoiced To');
+        
+        doc.font('Helvetica').fontSize(9);
         if(bill.customer.customerCompanyName) doc.text(bill.customer.customerCompanyName);
-        doc.text(bill.customer.phone);
+        doc.text(`ATTN: ${bill.customer.customerName}`);
         
+        const custAddr = bill.customer.address;
+        if(custAddr) {
+            if(custAddr.line1) doc.text(custAddr.line1);
+            if(custAddr.city) doc.text(`${custAddr.city}, ${custAddr.state}, ${custAddr.pincode}`);
+            doc.text(custAddr.country || 'India');
+        }
+
+        // ==========================================
+        // 📋 5. ITEMS TABLE
+        // ==========================================
         doc.moveDown(2);
+        let tableTop = doc.y;
+        
+        doc.rect(50, tableTop, 495, 20).fill('#f2f5f8');
+        
+        doc.fillColor('black').font('Helvetica-Bold').fontSize(9);
+        doc.text('Description', 60, tableTop + 5);
+        doc.text('Total', 450, tableTop + 5, { width: 85, align: 'right' });
+        
+        doc.moveTo(50, tableTop + 20).lineTo(545, tableTop + 20).strokeColor('#cccccc').stroke();
 
-        // Table Header
-        let y = doc.y;
-        doc.fontSize(10).text('Description', 50, y);
-        doc.text('Qty', 250, y);
-        doc.text('Rate', 300, y);
-        doc.text('GST', 380, y);
-        doc.text('Total', 450, y);
-        doc.moveTo(50, y + 15).lineTo(550, y + 15).stroke();
-
-        // Table Items
-        let yPos = y + 25;
+        let rowY = tableTop + 25;
+        doc.font('Helvetica');
+        
         bill.items.forEach(item => {
-            doc.text(item.itemName, 50, yPos);
-            doc.text(item.quantity.toString(), 250, yPos);
-            doc.text(item.rate.toString(), 300, yPos);
-            doc.text(item.gstRate + '%', 380, yPos);
-            doc.text(item.totalAmount.toString(), 450, yPos);
-            yPos += 20;
+            // 🚨 FIX: Removed ₹ and used Rs. here
+            const descText = `${item.itemName} (Qty: ${item.quantity} @ Rs. ${item.rate})`;
+            doc.text(descText, 60, rowY);
+            doc.text(`Rs. ${item.totalAmount.toFixed(2)} INR`, 450, rowY, { width: 85, align: 'right' });
+            
+            rowY += 20;
+            doc.moveTo(50, rowY).lineTo(545, rowY).strokeColor('#eeeeee').stroke();
+            rowY += 5;
         });
 
-        doc.moveTo(50, yPos).lineTo(550, yPos).stroke();
-        yPos += 15;
-
-        // Totals
-        doc.text('Sub Total:', 380, yPos);
-        doc.text(`Rs. ${bill.subTotal.toFixed(2)}`, 450, yPos);
-        yPos += 20;
+        // ==========================================
+        // 💰 6. TOTALS / SUMMARY
+        // ==========================================
+        doc.rect(300, rowY, 245, 75).fill('#f2f5f8');
+        doc.fillColor('black').font('Helvetica-Bold').fontSize(9);
         
-        if (bill.totalGst > 0) {
-            doc.text('Total GST:', 380, yPos);
-            doc.text(`Rs. ${bill.totalGst.toFixed(2)}`, 450, yPos);
-            yPos += 20;
+        // 🚨 FIX: Removed ₹ and used Rs. everywhere
+        doc.text('Sub Total', 310, rowY + 8, { width: 120, align: 'right' });
+        doc.text(`Rs. ${bill.subTotal.toFixed(2)} INR`, 440, rowY + 8, { width: 95, align: 'right' });
+        
+        doc.text('GST Amount', 310, rowY + 25, { width: 120, align: 'right' });
+        doc.text(`Rs. ${bill.totalGst.toFixed(2)} INR`, 440, rowY + 25, { width: 95, align: 'right' });
+        
+        doc.text('Credit / Paid', 310, rowY + 42, { width: 120, align: 'right' });
+        doc.text(`Rs. ${(bill.amountPaid || 0).toFixed(2)} INR`, 440, rowY + 42, { width: 95, align: 'right' });
+
+        doc.moveTo(300, rowY + 55).lineTo(545, rowY + 55).strokeColor('#cccccc').stroke();
+        
+        doc.text('Total', 310, rowY + 60, { width: 120, align: 'right' });
+        doc.text(`Rs. ${bill.grandTotal.toFixed(2)} INR`, 440, rowY + 60, { width: 95, align: 'right' });
+
+        // ==========================================
+        // 💳 7. TRANSACTIONS TABLE
+        // ==========================================
+        doc.y = rowY + 110;
+        doc.font('Helvetica-Bold').fontSize(11).text('Transactions');
+        
+        let transTop = doc.y + 5;
+        
+        doc.rect(50, transTop, 495, 20).fill('#f2f5f8');
+        
+        doc.fillColor('black').font('Helvetica-Bold').fontSize(9);
+        doc.text('Transaction Date', 60, transTop + 5);
+        doc.text('Gateway', 200, transTop + 5);
+        doc.text('Transaction ID', 350, transTop + 5);
+        doc.text('Amount', 450, transTop + 5, { width: 85, align: 'right' });
+        
+        doc.moveTo(50, transTop + 20).lineTo(545, transTop + 20).strokeColor('#cccccc').stroke();
+
+        let transY = transTop + 25;
+        doc.font('Helvetica').fontSize(9);
+        
+        if (bill.amountPaid > 0) {
+            const payDate = new Date(bill.updatedAt).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+            
+            doc.text(payDate, 60, transY, { width: 130 });
+            doc.text(bill.paymentMode || 'Online', 200, transY, { width: 140 });
+            doc.text(bill.lastTxnId || 'N/A', 350, transY, { width: 90 });
+            // 🚨 FIX: Removed ₹ and used Rs. here
+            doc.text(`Rs. ${bill.amountPaid.toFixed(2)} INR`, 450, transY, { width: 85, align: 'right' });
+            
+            transY += 20;
+        } else {
+            doc.text('No transactions found.', 60, transY);
+            transY += 20;
         }
 
-        doc.fontSize(12).text('Grand Total:', 380, yPos);
-        doc.text(`Rs. ${bill.grandTotal.toFixed(2)}`, 450, yPos);
-        yPos += 25;
+        doc.moveTo(50, transY).lineTo(545, transY).strokeColor('#cccccc').stroke();
+        
+        doc.rect(50, transY, 495, 20).fill('#f2f5f8');
+        doc.fillColor('black').font('Helvetica-Bold');
+        doc.text('Balance', 350, transY + 5, { width: 90, align: 'right' });
+        // 🚨 FIX: Removed ₹ and used Rs. here
+        doc.text(`Rs. ${bill.balanceDue.toFixed(2)} INR`, 450, transY + 5, { width: 85, align: 'right' });
+        doc.moveTo(50, transY + 20).lineTo(545, transY + 20).strokeColor('#cccccc').stroke();
 
-        // Payment Info
-        doc.fontSize(10).text(`Amount Paid: Rs. ${bill.amountPaid} (${bill.paymentMode})`, 380, yPos);
-        yPos += 15;
-        doc.text(`Balance Due: Rs. ${bill.balanceDue}`, 380, yPos);
+        // ==========================================
+        // 🗓 8. FOOTER
+        // ==========================================
+        const generateDate = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        doc.fontSize(8).font('Helvetica').fillColor('#888888');
+        doc.text(`PDF Generated on ${generateDate}`, 50, 750, { align: 'center' });
 
         doc.end();
 
     } catch (error) {
+        console.error("PDF Generate Error:", error);
         res.status(500).json({ success: false, message: error.message });
     }
 };
