@@ -100,10 +100,13 @@ const companySchema = new mongoose.Schema({
 }, { timestamps: true });
 
 // Password hashing before saving
-companySchema.pre('save', async function (next) {
+// Password hashing before saving (UPDATED)
+companySchema.pre('save', async function () {
+    // Agar password change nahi hua hai, toh bas yahin se wapas laut jao (return)
     if (!this.isModified('password')) {
-        next();
+        return; 
     }
+    // Agar password change hua hai, tabhi hash karo
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);
 });

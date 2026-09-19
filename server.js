@@ -31,6 +31,7 @@ const customercreate = require('./routes/customer/customerRoutes');
 const item = require('./routes/item/itemRoutes');
 const itemtype = require('./routes/item/itemTypeRoutes');
 const bill = require('./routes/bill/billRoutes');
+const legderbook = require('./routes/ledger/ledgerRoutes')
 
 app.use('/api/files', fileRoutes);
 app.use('/api/company', companyRoutes); // Yahan bhi update kiya
@@ -39,6 +40,7 @@ app.use('/api/customer', customercreate);
 app.use('/api/item', item);
 app.use('/api/itemtype', itemtype);
 app.use('/api/bill', bill);
+app.use('/api/ledger', legderbook);
 
 app.use(notFound);
 app.use(errorHandler);

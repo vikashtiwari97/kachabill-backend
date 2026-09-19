@@ -91,3 +91,46 @@ exports.getCustomerLedger = async (req, res) => {
         res.status(500).json({ success: false, message: error.message });
     }
 };
+
+// @desc    Get All Ledgers for List Screen
+// @route   GET /api/ledger/get-all
+// @access  Protected
+exports.getAllLedgers = async (req, res) => {
+    try {
+        // Company ke saare customers nikal lo
+        const customers = await Customer.find({ company: req.user.id }).sort({ updatedAt: -1 });
+
+        // List format banaiye
+        const ledgerData = customers.map(cust => {
+            let currentBalance = 0;
+            
+            // "To Receive" (Hamein paise lene hain) -> Plus balance
+            if (cust.balanceType === 'To Receive') {
+                currentBalance = cust.openingBalance;
+            } 
+            // "To Pay" (Hamein paise dene hain) -> Minus balance
+            else if (cust.balanceType === 'To Pay' || cust.balanceType === 'Advance') {
+                currentBalance = -Math.abs(cust.openingBalance);
+            }
+
+            return {
+                _id: cust._id,
+                customer: {
+                    _id: cust._id,
+                    customerName: cust.customerName
+                },
+                balance: currentBalance,
+                lastTransactionDate: cust.updatedAt // Aakhri transaction/update ki date
+            };
+        });
+
+        res.status(200).json({
+            success: true,
+            data: ledgerData
+        });
+
+    } catch (error) {
+        console.error("Get All Ledgers Error:", error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};

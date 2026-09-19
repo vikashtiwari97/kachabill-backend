@@ -134,7 +134,7 @@ exports.createBill = async (req, res) => {
     }
 };
 
-// @desc    Download Bill PDF matching image_8efea5.png vibe
+// @desc    Download Bill PDF
 // @route   GET /api/bills/:id/pdf
 // @access  Protected
 exports.downloadBillPDF = async (req, res) => {
@@ -147,12 +147,23 @@ exports.downloadBillPDF = async (req, res) => {
 
         const doc = new PDFDocument({ margin: 50 });
         
-        // Headers for PDF download
-        res.setHeader('Content-disposition', 'attachment; filename=' + bill.invoiceNumber + '.pdf');
-        res.setHeader('Content-type', 'application/pdf');
-        doc.pipe(res);
+        // 🚨 NAYA LOGIC: PDF ko direct response me bhejane ke bajaye Memory me save karenge
+        let buffers = [];
+        doc.on('data', buffers.push.bind(buffers));
+        
+        doc.on('end', () => {
+            let pdfData = Buffer.concat(buffers);
+            let base64String = pdfData.toString('base64'); // Backend me hi Base64 bana liya
 
-        // --- PDF Layout Design ---
+            // JSON format me bhejenge
+            return res.status(200).json({
+                success: true,
+                message: 'PDF generated successfully',
+                base64: base64String
+            });
+        });
+
+        // --- PDF Layout Design (Aapka Same UI Code) ---
         // Header
         doc.fontSize(20).text(bill.company.companyName, { align: 'left' });
         doc.fontSize(10).text(bill.company.address || 'Company Address', { align: 'left' });
@@ -166,8 +177,8 @@ exports.downloadBillPDF = async (req, res) => {
         
         // Invoice Info
         doc.fontSize(16).text(`Invoice #${bill.invoiceNumber}`);
-        doc.fontSize(10).text(`Invoice Date: ${bill.billDate.toDateString()}`);
-        if(bill.dueDate) doc.text(`Due Date: ${bill.dueDate.toDateString()}`);
+        doc.fontSize(10).text(`Invoice Date: ${new Date(bill.createdAt).toDateString()}`);
+        if(bill.dueDate) doc.text(`Due Date: ${new Date(bill.dueDate).toDateString()}`);
         
         doc.moveDown();
         
