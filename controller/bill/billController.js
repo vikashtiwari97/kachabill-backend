@@ -399,3 +399,216 @@ exports.getCompanyBills = async (req, res) => {
         res.status(500).json({ success: false, message: error.message });
     }
 };
+
+// @desc    Delete a bill & reverse customer balance/transactions
+// @route   DELETE /api/bills/:id
+// @access  Protected
+exports.deleteBill = async (req, res) => {
+    try {
+        const billId = req.params.id;
+        const companyId = req.user.id;
+
+        // 1. Find the bill
+        const bill = await Bill.findOne({ _id: billId, company: companyId });
+        if (!bill) {
+            return res.status(404).json({ success: false, message: 'Bill not found' });
+        }
+
+        // 2. Reverse Customer's Balance Due
+        if (bill.balanceDue > 0) {
+            const customer = await Customer.findById(bill.customer);
+            if (customer) {
+                // Udhaar wapas kam karna hai (Reverse Logic)
+                if (customer.balanceType === 'To Receive' || customer.balanceType === 'Zero') {
+                    customer.openingBalance -= bill.balanceDue;
+                    if (customer.openingBalance < 0) {
+                        customer.openingBalance = Math.abs(customer.openingBalance);
+                        customer.balanceType = 'To Pay'; // Agar minus me gaya to hume use paise dene hain
+                    }
+                } else if (customer.balanceType === 'To Pay' || customer.balanceType === 'Advance') {
+                    customer.openingBalance += bill.balanceDue;
+                    customer.balanceType = 'To Pay';
+                }
+                await customer.save();
+            }
+        }
+
+        // 3. Delete associated Ledger Transactions
+        await Transaction.deleteMany({ referenceId: billId, company: companyId });
+
+        // 4. Finally, Delete the Bill
+        await Bill.findByIdAndDelete(billId);
+
+        res.status(200).json({
+            success: true,
+            message: 'Bill and associated transactions deleted successfully'
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// @desc    Update/Edit a bill
+// @route   PUT /api/bills/:id
+// @access  Protected
+exports.updateBill = async (req, res) => {
+    try {
+        const billId = req.params.id;
+        const companyId = req.user.id;
+        const { items, amountPaid, paymentMode, dueDate } = req.body;
+
+        // 1. Find the old bill
+        const oldBill = await Bill.findOne({ _id: billId, company: companyId });
+        if (!oldBill) {
+            return res.status(404).json({ success: false, message: 'Bill not found' });
+        }
+
+        const customerId = oldBill.customer;
+
+        // 2. Reverse the old bill's impact on Customer Balance
+        const customer = await Customer.findById(customerId);
+        if (customer && oldBill.balanceDue > 0) {
+            if (customer.balanceType === 'To Receive' || customer.balanceType === 'Zero') {
+                customer.openingBalance -= oldBill.balanceDue;
+                if (customer.openingBalance < 0) {
+                    customer.openingBalance = Math.abs(customer.openingBalance);
+                    customer.balanceType = 'To Pay';
+                }
+            } else if (customer.balanceType === 'To Pay' || customer.balanceType === 'Advance') {
+                customer.openingBalance += oldBill.balanceDue;
+                customer.balanceType = 'To Pay';
+            }
+        }
+
+        // 3. Delete old Transactions associated with this bill
+        await Transaction.deleteMany({ referenceId: billId, company: companyId });
+
+        // 4. Calculate NEW items and totals
+        let subTotal = 0;
+        let totalGst = 0;
+        const billItems = [];
+
+        if (items && items.length > 0) {
+            for (let i = 0; i < items.length; i++) {
+                const reqItem = items[i];
+                const dbItem = await Item.findById(reqItem.itemId || reqItem.item);
+                if (!dbItem) continue;
+
+                const quantity = reqItem.quantity;
+                const rate = reqItem.rate || dbItem.salesPrice; 
+                const gstRate = reqItem.gstRate !== undefined ? reqItem.gstRate : dbItem.gstRate;
+
+                const taxableAmount = quantity * rate;
+                const gstAmount = (taxableAmount * gstRate) / 100;
+                const totalAmount = taxableAmount + gstAmount;
+
+                subTotal += taxableAmount;
+                totalGst += gstAmount;
+
+                billItems.push({
+                    item: dbItem._id,
+                    itemName: dbItem.itemName,
+                    quantity,
+                    rate,
+                    gstRate,
+                    taxableAmount,
+                    gstAmount,
+                    totalAmount
+                });
+            }
+        } else {
+            return res.status(400).json({ success: false, message: 'Items cannot be empty' });
+        }
+
+        const grandTotal = subTotal + totalGst;
+        const paid = amountPaid !== undefined ? amountPaid : oldBill.amountPaid;
+        const balanceDue = grandTotal - paid;
+
+        let status = 'Unpaid';
+        if (paid >= grandTotal) status = 'Paid';
+        else if (paid > 0) status = 'Partial';
+
+        // 5. Apply NEW impact to Customer Balance
+        if (customer && balanceDue > 0) {
+            if (customer.balanceType === 'To Receive' || customer.balanceType === 'Zero') {
+                customer.openingBalance += balanceDue;
+                customer.balanceType = 'To Receive';
+            } else if (customer.balanceType === 'To Pay' || customer.balanceType === 'Advance') {
+                customer.openingBalance -= balanceDue;
+                if (customer.openingBalance < 0) {
+                    customer.openingBalance = Math.abs(customer.openingBalance);
+                    customer.balanceType = 'To Receive';
+                }
+            }
+            await customer.save();
+        }
+
+        // 6. Create NEW Ledger Transactions for the updated bill
+        await Transaction.create({
+            company: companyId,
+            customer: customerId,
+            txnType: 'DEBIT',
+            amount: grandTotal,
+            description: `Updated Invoice #${oldBill.invoiceNumber}`,
+            referenceId: billId
+        });
+
+        if (paid > 0) {
+            await Transaction.create({
+                company: companyId,
+                customer: customerId,
+                txnType: 'CREDIT',
+                amount: paid,
+                description: `Payment Received via ${paymentMode || oldBill.paymentMode}`,
+                referenceId: billId
+            });
+        }
+
+        // 7. Update Bill Record
+        oldBill.items = billItems;
+        oldBill.subTotal = subTotal;
+        oldBill.totalGst = totalGst;
+        oldBill.grandTotal = grandTotal;
+        oldBill.amountPaid = paid;
+        oldBill.balanceDue = balanceDue;
+        oldBill.paymentMode = paid > 0 ? (paymentMode || oldBill.paymentMode) : 'Unpaid';
+        oldBill.status = status;
+        if (dueDate) oldBill.dueDate = dueDate;
+
+        await oldBill.save();
+
+        res.status(200).json({
+            success: true,
+            message: 'Bill updated successfully',
+            data: oldBill
+        });
+
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// @desc    Get single bill by ID
+// @route   GET /api/bills/:id
+// @access  Protected
+exports.getBillById = async (req, res) => {
+    try {
+        const billId = req.params.id;
+        const companyId = req.user.id;
+
+        // Bill dhundo aur sath me Customer ki details bhi le aao
+        const bill = await Bill.findOne({ _id: billId, company: companyId })
+            .populate('customer', 'customerName customerCompanyName phone email address balanceType openingBalance');
+
+        if (!bill) {
+            return res.status(404).json({ success: false, message: 'Bill not found' });
+        }
+
+        res.status(200).json({
+            success: true,
+            data: bill
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};

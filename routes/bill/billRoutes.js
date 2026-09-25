@@ -4,11 +4,17 @@ const { protect } = require('../../middlewares/authMiddleware');
 const {
     createBill,
     downloadBillPDF,
-    getCompanyBills
+    getCompanyBills,
+    getBillById,
+    updateBill,
+    deleteBill
 } = require('../../controller/bill/billController');
 
 router.post('/create', protect, createBill);
 router.get('/get-all', protect, getCompanyBills);
-router.get('/:id/pdf', protect, downloadBillPDF); // Mobile App yahan se seedha PDF link hit karke download kar sakti hai
+router.get('/:id/pdf', protect, downloadBillPDF); 
+router.get('/:id', protect, getBillById);         
+router.put('/:id', protect, updateBill);          
+router.delete('/:id', protect, deleteBill);
 
 module.exports = router;
